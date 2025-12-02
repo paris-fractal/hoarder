@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace Hoarder.Core {
   public sealed class GameCoordinator {
+    private const float RotatePlayerDurationSeconds = 0.25f;
+
     private readonly List<PlayerInput> _pendingInputs = new();
     private readonly List<Observation> _pendingObservations = new();
     private readonly List<Effect> _effectsBuffer = new();
@@ -66,8 +69,20 @@ namespace Hoarder.Core {
         GameState state,
         IReadOnlyList<PlayerInput> inputs
     ) {
-      _ = inputs;
-      return state;
+      var updatedState = state;
+
+      foreach (var input in inputs) {
+        switch (input.Kind) {
+          case PlayerInputKind.RotateLeft:
+            updatedState = TryStartRotatePlayer(updatedState, isLeft: true);
+            break;
+          case PlayerInputKind.RotateRight:
+            updatedState = TryStartRotatePlayer(updatedState, isLeft: false);
+            break;
+        }
+      }
+
+      return updatedState;
     }
 
     private static GameState AdvanceActivities(
@@ -82,18 +97,34 @@ namespace Hoarder.Core {
         return state;
       }
 
+      var updatedState = state;
       var activeActivities = new List<Activity>(state.Activities.Count);
       foreach (var activity in state.Activities) {
-        if (activity.EndAt > state.GameTime) {
+        if (activity.StartAt + activity.Duration > state.GameTime) {
           activeActivities.Add(activity);
+          continue;
+        }
+
+        switch (activity.Kind) {
+          case ActivityKind.RotatePlayer:
+            if (activity.Payload is RotatePlayerActivityPayload payload) {
+              var facing = updatedState.Player.Facing;
+              var nextFacing = payload.IsLeft
+                  ? facing.RotateLeft()
+                  : facing.RotateRight();
+              updatedState = updatedState with {
+                Player = updatedState.Player with { Facing = nextFacing }
+              };
+            }
+            break;
         }
       }
 
-      if (activeActivities.Count == state.Activities.Count) {
-        return state;
+      if (activeActivities.Count == updatedState.Activities.Count) {
+        return updatedState;
       }
 
-      return state with { Activities = activeActivities };
+      return updatedState with { Activities = activeActivities };
     }
 
     private static GameState RunSystems(
@@ -105,5 +136,36 @@ namespace Hoarder.Core {
       _ = effects;
       return state;
     }
+
+    private static GameState TryStartRotatePlayer(
+        GameState state,
+        bool isLeft
+    ) {
+      if (HasActiveRotatePlayer(state)) {
+        return state;
+      }
+
+      var payload = new RotatePlayerActivityPayload(
+          IsLeft: isLeft
+      );
+
+      var activity = new Activity(
+          Id: Guid.NewGuid(),
+          Kind: ActivityKind.RotatePlayer,
+          StartAt: state.GameTime,
+          Duration: RotatePlayerDurationSeconds,
+          Payload: payload
+      );
+
+      var nextActivities = new List<Activity>(state.Activities) { activity };
+
+      return state with { Activities = nextActivities };
+    }
+
+    private static bool HasActiveRotatePlayer(GameState state) =>
+        state.Activities.Any(activity =>
+            activity.Kind == ActivityKind.RotatePlayer &&
+            activity.StartAt + activity.Duration > state.GameTime
+        );
   }
 }
